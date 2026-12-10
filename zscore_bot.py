@@ -54,8 +54,8 @@ SYMBOLS = {
     "FRA40":   "yahoo:^FCHI",      # CAC 40
 }
 
-# Zaman dilimleri: "15m", "1h", "4h", "7h" (ayrica "30m", "2h", "6h", "1d" de olur)
-TIMEFRAMES = ["15m", "1h", "4h", "7h"]
+# Zaman dilimleri: "15m", "30m", "1h", "4h", "12h", "1d" (ayrica "2h", "6h", "7h" de olur)
+TIMEFRAMES = ["15m", "30m", "1h", "4h", "12h", "1d"]
 
 # Indikator ayarlari (TradingView'daki varsayilanlar)
 LENGTH = 100          # Z-Score Lookback
@@ -63,13 +63,21 @@ ROC_LEN = 10          # ROC Length
 BUY_LEVEL = -2.0      # Z = -2 cizgisi
 SELL_LEVEL = 2.0      # Z = +2 cizgisi
 
-# Hangi bilesenler kullanilsin (TradingView'daki varsayilan secimler)
-USE_VWAP = True
-USE_SORTINO = True
+BB_LEN = 20          # Bollinger Basis Length
+BB_MULT = 2.0        # Bollinger Deviation Multiplier
+
+# Hangi bilesenler kullanilsin (senin TradingView ayarlarin)
+USE_VWAP = False
+USE_SORTINO = False
 USE_ROC = True
 USE_PRICE = True
+USE_PCTB = True      # Bollinger %B
 USE_OMEGA = True
 USE_SHARPE = True
+
+# Hangi durumlarda mesaj gelsin
+ALERT_SIGNALS = True     # Grafikteki Up / Down etiketleri
+ALERT_ZONES = True       # Asiri alim (+2 ustu) / asiri satim (-2 alti) bolgesine giris
 
 # Yahoo'da vadeliler ~10 dk gecikmeli; mum kapandiktan bu kadar dakika sonra
 # "kapandi" sayilir (yoksa eksik mumla yanlis sinyal cikabilir)
@@ -83,9 +91,9 @@ TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN", "")
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
 
 BINANCE_HOSTS = ["https://data-api.binance.vision", "https://api.binance.com"]
-TF_MIN = {"15m": 15, "30m": 30, "1h": 60, "2h": 120, "4h": 240, "6h": 360, "7h": 420, "1d": 1440}
+TF_MIN = {"15m": 15, "30m": 30, "1h": 60, "2h": 120, "4h": 240, "6h": 360, "7h": 420, "12h": 720, "1d": 1440}
 YAHOO_NATIVE = {"15m": "60d", "30m": "60d", "1h": "730d", "1d": "10y"}
-BINANCE_NATIVE = {"15m", "30m", "1h", "2h", "4h", "6h", "1d"}
+BINANCE_NATIVE = {"15m", "30m", "1h", "2h", "4h", "6h", "12h", "1d"}
 GRAM_PER_OZ = 31.1034768
 
 
@@ -283,6 +291,11 @@ def compute_zavg(df: pd.DataFrame) -> pd.Series:
         parts.append(zscore(roc, L))
     if USE_PRICE:
         parts.append(zscore(close, L))
+    if USE_PCTB:
+        basis = close.rolling(BB_LEN).mean()
+        dev = close.rolling(BB_LEN).std(ddof=0)
+        pctb = safe_div(close - (basis - dev * BB_MULT), dev * (BB_MULT * 2))
+        parts.append(zscore(pctb, L))
     if USE_OMEGA:
         up = returns.where(returns > 0, 0.0)
         dn = (-returns).where(returns < 0, 0.0)
@@ -299,7 +312,13 @@ def signals(z: pd.Series) -> pd.DataFrame:
     prev = z.shift(1)
     buy = (z > BUY_LEVEL) & (prev <= BUY_LEVEL)      # ta.crossunder(zNeg2, zAvg)
     sell = (z < SELL_LEVEL) & (prev >= SELL_LEVEL)   # ta.crossover(zPos2, zAvg)
-    return pd.DataFrame({"z": z, "buy": buy, "sell": sell})
+    os_in = (z < BUY_LEVEL) & (prev >= BUY_LEVEL)    # asiri satima giris
+    ob_in = (z > SELL_LEVEL) & (prev <= SELL_LEVEL)  # asiri alima giris
+    if not ALERT_SIGNALS:
+        buy = sell = buy & False
+    if not ALERT_ZONES:
+        os_in = ob_in = os_in & False
+    return pd.DataFrame({"z": z, "buy": buy, "sell": sell, "os": os_in, "ob": ob_in})
 
 
 # ---------------------------------------------------------------------
@@ -353,10 +372,18 @@ def check(name: str, source: str, tf: str, data: Data, state: dict, test_mode: b
         state[key] = valid.index[-2].isoformat()  # ilk calisma: eski sinyalleri gonderme
 
     last_sent = pd.Timestamp(state[key])
-    recent = valid[(valid.index > last_sent) & (valid["buy"] | valid["sell"])]
+    any_ev = valid["buy"] | valid["sell"] | valid["os"] | valid["ob"]
+    recent = valid[(valid.index > last_sent) & any_ev]
     msgs = []
     for t, row in recent.tail(2).iterrows():
-        kind = "🟢 AL (Up)" if row["buy"] else "🔴 SAT (Down)"
+        if row["buy"]:
+            kind = "🟢 AL sinyali (Up)"
+        elif row["sell"]:
+            kind = "🔴 SAT sinyali (Down)"
+        elif row["os"]:
+            kind = "🔵 ASIRI SATIM bolgesine girdi (Z < -2)"
+        else:
+            kind = "🟣 ASIRI ALIM bolgesine girdi (Z > +2)"
         msgs.append(
             f"{kind}\n{name} - {tf}\nZ-Skor: {row['z']:+.2f}\n"
             f"Kapanis: {df.loc[t, 'close']:.5g}\n"
