@@ -1,0 +1,419 @@
+"""
+Uptrick: Universal Z-Score Valuation -> Telegram alarm botu
+-----------------------------------------------------------
+TradingView'daki indikatorun varsayilan ayarlarini Python'da hesaplar ve
+"Up" (AL) / "Down" (SAT) sinyali olusunca Telegram'a mesaj atar.
+
+Orijinal indikator: (c) Uptrick, CC BY-SA 4.0
+"""
+
+import json
+import os
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+import numpy as np
+import pandas as pd
+import requests
+
+# =====================================================================
+# AYARLAR  (sadece bu bolumu degistirmen yeterli)
+# =====================================================================
+
+# TradingView adi  ->  veri kaynagindaki karsiligi
+#   "yahoo:XXX"   = Yahoo Finance sembolu
+#   "binance:XXX" = Binance sembolu (kripto, orn. "binance:ETHUSDT")
+#   "gramaltin"   = Ons altin x USD/TRY / 31.1035 (XAUTRYG icin)
+SYMBOLS = {
+    "XAUUSD":  "yahoo:GC=F",       # Altin (COMEX vadeli)
+    "XAGUSD":  "yahoo:SI=F",       # Gumus (COMEX vadeli)
+    "USDX":    "yahoo:DX-Y.NYB",   # Dolar endeksi
+    "USOIL":   "yahoo:CL=F",       # WTI petrol (vadeli)
+    "BTCUSD":  "yahoo:BTC-USD",
+    "EURUSD":  "yahoo:EURUSD=X",
+    "AUDUSD":  "yahoo:AUDUSD=X",
+    "GBPUSD":  "yahoo:GBPUSD=X",
+    "XAUTRYG": "gramaltin",        # Gram altin TL (hesaplanan)
+    "USDCHF":  "yahoo:USDCHF=X",
+    "USDCAD":  "yahoo:USDCAD=X",
+    "SWI20":   "yahoo:^SSMI",      # Isvicre SMI
+    "NAS100":  "yahoo:NQ=F",       # Nasdaq 100 (vadeli)
+    "AUS200":  "yahoo:^AXJO",      # ASX 200
+    "GBPCHF":  "yahoo:GBPCHF=X",
+    "GBPCAD":  "yahoo:GBPCAD=X",
+    "GBPAUD":  "yahoo:GBPAUD=X",
+    "EURNZD":  "yahoo:EURNZD=X",
+    "AUDCHF":  "yahoo:AUDCHF=X",
+    "EURGBP":  "yahoo:EURGBP=X",
+    "JPN225":  "yahoo:^N225",      # Nikkei 225
+    "NZDUSD":  "yahoo:NZDUSD=X",
+    "SP500":   "yahoo:ES=F",       # S&P 500 (vadeli)
+    "GER40":   "yahoo:^GDAXI",     # DAX (DE30 ile ayni endeks)
+    "USDJPY":  "yahoo:USDJPY=X",
+    "FRA40":   "yahoo:^FCHI",      # CAC 40
+}
+
+# Zaman dilimleri: "15m", "1h", "4h", "7h" (ayrica "30m", "2h", "6h", "1d" de olur)
+TIMEFRAMES = ["15m", "1h", "4h", "7h"]
+
+# Indikator ayarlari (TradingView'daki varsayilanlar)
+LENGTH = 100          # Z-Score Lookback
+ROC_LEN = 10          # ROC Length
+BUY_LEVEL = -2.0      # Z = -2 cizgisi
+SELL_LEVEL = 2.0      # Z = +2 cizgisi
+
+# Hangi bilesenler kullanilsin (TradingView'daki varsayilan secimler)
+USE_VWAP = True
+USE_SORTINO = True
+USE_ROC = True
+USE_PRICE = True
+USE_OMEGA = True
+USE_SHARPE = True
+
+# Yahoo'da vadeliler ~10 dk gecikmeli; mum kapandiktan bu kadar dakika sonra
+# "kapandi" sayilir (yoksa eksik mumla yanlis sinyal cikabilir)
+YAHOO_DELAY_MIN = 15
+
+STATE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "state.json")
+
+# =====================================================================
+
+TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN", "")
+TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
+
+BINANCE_HOSTS = ["https://data-api.binance.vision", "https://api.binance.com"]
+TF_MIN = {"15m": 15, "30m": 30, "1h": 60, "2h": 120, "4h": 240, "6h": 360, "7h": 420, "1d": 1440}
+YAHOO_NATIVE = {"15m": "60d", "30m": "60d", "1h": "730d", "1d": "10y"}
+BINANCE_NATIVE = {"15m", "30m", "1h", "2h", "4h", "6h", "1d"}
+GRAM_PER_OZ = 31.1034768
+
+
+def now_utc() -> pd.Timestamp:
+    return pd.Timestamp.now(tz="UTC")
+
+
+# ---------------------------------------------------------------------
+# Veri
+# ---------------------------------------------------------------------
+def _yahoo_raw(ticker: str, interval: str) -> pd.DataFrame:
+    import yfinance as yf
+
+    last = None
+    for attempt in range(3):
+        try:
+            df = yf.Ticker(ticker).history(
+                period=YAHOO_NATIVE[interval], interval=interval, auto_adjust=False
+            )
+            if not df.empty:
+                df = df.rename(columns=str.lower)[["open", "high", "low", "close", "volume"]]
+                return df.dropna(subset=["open", "high", "low", "close"])
+            last = "bos veri"
+        except Exception as e:
+            last = e
+        time.sleep(2 + attempt * 3)
+    raise RuntimeError(f"Yahoo verisi alinamadi ({ticker} {interval}): {last}")
+
+
+def _binance_raw(symbol: str, interval: str, pages: int = 1) -> pd.DataFrame:
+    rows, end = [], None
+    for _ in range(pages):
+        params = {"symbol": symbol.upper(), "interval": interval, "limit": 1000}
+        if end:
+            params["endTime"] = end
+        data, last = None, None
+        for host in BINANCE_HOSTS:
+            try:
+                r = requests.get(f"{host}/api/v3/klines", params=params, timeout=20)
+                r.raise_for_status()
+                data = r.json()
+                break
+            except Exception as e:
+                last = e
+        if data is None:
+            raise RuntimeError(f"Binance verisi alinamadi: {last}")
+        if not data:
+            break
+        rows = data + rows
+        end = data[0][0] - 1
+    df = pd.DataFrame(rows).iloc[:, :6]
+    df.columns = ["t", "open", "high", "low", "close", "volume"]
+    df = df.astype(float).drop_duplicates("t")
+    df.index = pd.to_datetime(df.pop("t"), unit="ms", utc=True)
+    return df
+
+
+def _closed(df: pd.DataFrame, minutes: int, delay_min: int) -> pd.DataFrame:
+    """Sadece kapanmis (ve veri gecikmesi kadar beklenmis) mumlari birak."""
+    end = df.index + pd.Timedelta(minutes=minutes + delay_min)
+    return df[end <= now_utc()]
+
+
+def _with_session(df: pd.DataFrame) -> pd.DataFrame:
+    df = df.copy()
+    df["session"] = df.index.date  # yerel (borsa saati) tarih: VWAP sifirlanmasi
+    return df
+
+
+class Data:
+    """Bir calismada her veriyi bir kez indirir."""
+
+    def __init__(self):
+        self.cache = {}
+
+    def base(self, source: str, interval: str) -> pd.DataFrame:
+        key = (source, interval)
+        if key not in self.cache:
+            self.cache[key] = self._load(source, interval)
+        if self.cache[key] is None:
+            raise RuntimeError(f"veri indirilemedi ({source} {interval})")
+        return self.cache[key]
+
+    def _load(self, source: str, interval: str) -> pd.DataFrame:
+        m = TF_MIN[interval]
+        if source == "gramaltin":
+            gc = self.base("yahoo:GC=F", interval)
+            fx = self.base("yahoo:USDTRY=X", interval)
+            a = gc.copy()
+            a.index = a.index.tz_convert("UTC")
+            b = fx["close"].copy()
+            b.index = b.index.tz_convert("UTC")
+            j = a.join(b.rename("fx"), how="inner")
+            for c in ["open", "high", "low", "close"]:
+                j[c] = j[c] * j["fx"] / GRAM_PER_OZ
+            j = j.drop(columns=["fx", "session"])
+            j.index = j.index.tz_convert("Europe/Istanbul")
+            return _with_session(j)
+        kind, sym = source.split(":", 1)
+        if kind == "yahoo":
+            df = _yahoo_raw(sym, interval)
+            return _with_session(_closed(df, m, YAHOO_DELAY_MIN))
+        if kind == "binance":
+            df = _binance_raw(sym, interval)
+            return _with_session(_closed(df, m, 0))
+        raise ValueError(f"Bilinmeyen kaynak: {source}")
+
+    def get(self, source: str, tf: str) -> pd.DataFrame:
+        kind = source.split(":", 1)[0]
+        if kind == "binance" and tf in BINANCE_NATIVE:
+            return self.base(source, tf)
+        if kind in ("yahoo", "gramaltin") and tf in YAHOO_NATIVE:
+            return self.base(source, tf)
+        if kind == "binance":
+            key = (source, "1h_long")
+            if key not in self.cache:
+                df = _binance_raw(source.split(":", 1)[1], "1h", pages=5)
+                self.cache[key] = _with_session(_closed(df, 60, 0))
+            hourly = self.cache[key]
+        else:
+            hourly = self.base(source, "1h")
+        return resample_session(hourly, TF_MIN[tf])
+
+
+def resample_session(h: pd.DataFrame, minutes: int) -> pd.DataFrame:
+    """
+    1 saatlik mumlardan 4h / 7h gibi mumlar olusturur.
+    TradingView gibi her gun (seans) basindan itibaren sayar; gun sonunda kesilir.
+    """
+    if h.empty:
+        return h
+    step = pd.Timedelta(minutes=minutes)
+    ts = h.index.to_series()
+    first = ts.groupby(h["session"]).transform("min")
+    bucket = ((ts - first) // step).astype(int)
+    start = first + bucket * step
+    g = h.assign(_start=start).groupby("_start", sort=True)
+    out = pd.DataFrame({
+        "open": g["open"].first(),
+        "high": g["high"].max(),
+        "low": g["low"].min(),
+        "close": g["close"].last(),
+        "volume": g["volume"].sum(),
+        "session": g["session"].first(),
+    })
+    # Son mum tamamlandi mi?
+    last_start = out.index[-1]
+    last_hour_end = h.index[-1] + pd.Timedelta(hours=1)
+    done = (last_start + step <= now_utc()) or (now_utc() - last_hour_end >= pd.Timedelta(minutes=120))
+    return out if done else out.iloc[:-1]
+
+
+# ---------------------------------------------------------------------
+# Pine Script fonksiyonlarinin karsiliklari
+# (Pine'da ta.sma / ta.stdev, na degerleri atlayip son N gecerli degere bakar)
+# ---------------------------------------------------------------------
+def pine_sma(s: pd.Series, n: int) -> pd.Series:
+    c = s.dropna()
+    return c.rolling(n).mean().reindex(s.index).ffill()
+
+
+def pine_stdev(s: pd.Series, n: int) -> pd.Series:
+    c = s.dropna()
+    return c.rolling(n).std(ddof=0).reindex(s.index).ffill()  # Pine: populasyon std
+
+
+def zscore(s: pd.Series, n: int) -> pd.Series:
+    return (s - pine_sma(s, n)) / pine_stdev(s, n)
+
+
+def safe_div(a, b):
+    return (a / b).replace([np.inf, -np.inf], np.nan)
+
+
+def compute_zavg(df: pd.DataFrame) -> pd.Series:
+    close = df["close"]
+    L = LENGTH
+    returns = close.diff()
+    neg_returns = returns.where(returns < 0)
+    parts = []
+
+    if USE_VWAP:
+        vol = df["volume"].fillna(0)
+        if (vol <= 0).mean() > 0.5:
+            # Forex/endekslerde Yahoo hacim vermiyor -> esit agirlikli seans ortalamasi
+            vol = pd.Series(1.0, index=df.index)
+        hlc3 = (df["high"] + df["low"] + df["close"]) / 3
+        pv = (hlc3 * vol).groupby(df["session"]).cumsum()
+        vv = vol.groupby(df["session"]).cumsum()
+        parts.append(zscore(safe_div(pv, vv), L))
+    if USE_SORTINO:
+        parts.append(zscore(pine_sma(safe_div(returns, pine_stdev(neg_returns, L)), L), L))
+    if USE_ROC:
+        roc = 100 * (close - close.shift(ROC_LEN)) / close.shift(ROC_LEN)
+        parts.append(zscore(roc, L))
+    if USE_PRICE:
+        parts.append(zscore(close, L))
+    if USE_OMEGA:
+        up = returns.where(returns > 0, 0.0)
+        dn = (-returns).where(returns < 0, 0.0)
+        parts.append(zscore(safe_div(up.rolling(L).sum(), dn.rolling(L).sum()), L))
+    if USE_SHARPE:
+        parts.append(zscore(pine_sma(safe_div(returns, pine_stdev(returns, L)), L), L))
+
+    if not parts:
+        raise ValueError("En az bir bilesen secili olmali.")
+    return pd.concat(parts, axis=1).mean(axis=1, skipna=False)
+
+
+def signals(z: pd.Series) -> pd.DataFrame:
+    prev = z.shift(1)
+    buy = (z > BUY_LEVEL) & (prev <= BUY_LEVEL)      # ta.crossunder(zNeg2, zAvg)
+    sell = (z < SELL_LEVEL) & (prev >= SELL_LEVEL)   # ta.crossover(zPos2, zAvg)
+    return pd.DataFrame({"z": z, "buy": buy, "sell": sell})
+
+
+# ---------------------------------------------------------------------
+# Telegram & durum
+# ---------------------------------------------------------------------
+def send_telegram(text: str) -> None:
+    if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
+        print("[Telegram ayarli degil] " + text.replace("\n", " | "))
+        return
+    for i in range(0, len(text), 3800):  # Telegram mesaj siniri
+        r = requests.post(
+            f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage",
+            data={"chat_id": TELEGRAM_CHAT_ID, "text": text[i:i + 3800],
+                  "disable_web_page_preview": True},
+            timeout=20,
+        )
+        if not r.ok:
+            print("Telegram hatasi:", r.status_code, r.text)
+
+
+def load_state() -> dict:
+    try:
+        with open(STATE_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}
+
+
+def save_state(state: dict) -> None:
+    with open(STATE_FILE, "w", encoding="utf-8") as f:
+        json.dump(state, f, indent=2, sort_keys=True)
+
+
+# ---------------------------------------------------------------------
+# Ana akis
+# ---------------------------------------------------------------------
+def check(name: str, source: str, tf: str, data: Data, state: dict, test_mode: bool):
+    df = data.get(source, tf)
+    sig = signals(compute_zavg(df))
+    valid = sig.dropna(subset=["z"])
+    if len(valid) < 2:
+        return f"{name} {tf}: yeterli veri yok ({len(df)} mum)", []
+
+    last_t, last_z = valid.index[-1], valid["z"].iloc[-1]
+    summary = f"{name} {tf}: {last_z:+.2f}"
+    if test_mode:
+        return summary, []
+
+    key = f"{name}_{tf}"
+    if key not in state:
+        state[key] = valid.index[-2].isoformat()  # ilk calisma: eski sinyalleri gonderme
+
+    last_sent = pd.Timestamp(state[key])
+    recent = valid[(valid.index > last_sent) & (valid["buy"] | valid["sell"])]
+    msgs = []
+    for t, row in recent.tail(2).iterrows():
+        kind = "🟢 AL (Up)" if row["buy"] else "🔴 SAT (Down)"
+        msgs.append(
+            f"{kind}\n{name} - {tf}\nZ-Skor: {row['z']:+.2f}\n"
+            f"Kapanis: {df.loc[t, 'close']:.5g}\n"
+            f"Mum: {t.tz_convert('Europe/Istanbul'):%d.%m %H:%M} (TR)"
+        )
+    state[key] = last_t.isoformat()
+    return summary, msgs
+
+
+def main() -> int:
+    test_mode = "--test" in sys.argv
+    state = load_state()
+    data = Data()
+
+    # Verileri paralel indir (hizlandirmak icin)
+    sources = set(SYMBOLS.values())
+    if "gramaltin" in sources:
+        sources.discard("gramaltin")
+        sources |= {"yahoo:GC=F", "yahoo:USDTRY=X"}
+    bases = set()
+    for s in sources:
+        for tf in TIMEFRAMES:
+            native = BINANCE_NATIVE if s.startswith("binance") else YAHOO_NATIVE
+            bases.add((s, tf if tf in native else "1h"))
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        list(ex.map(lambda k: _safe_prefetch(data, *k), sorted(bases)))
+
+    lines, all_msgs, errors = [], [], 0
+    for name, source in SYMBOLS.items():
+        for tf in TIMEFRAMES:
+            try:
+                line, msgs = check(name, source, tf, data, state, test_mode)
+                lines.append(line)
+                all_msgs += msgs
+            except Exception as e:
+                errors += 1
+                lines.append(f"{name} {tf}: HATA - {e}")
+    print("\n".join(lines))
+
+    for m in all_msgs:
+        send_telegram(m)
+        print("Gonderildi:", m.replace("\n", " | "))
+
+    if test_mode:
+        send_telegram("✅ Z-Skor botu calisiyor. Guncel Z-Skorlar:\n\n" + "\n".join(lines))
+    else:
+        save_state(state)
+    return 1 if errors == len(SYMBOLS) * len(TIMEFRAMES) else 0
+
+
+def _safe_prefetch(data: Data, source: str, interval: str) -> None:
+    try:
+        data.base(source, interval)
+    except Exception as e:
+        data.cache[(source, interval)] = None
+        print(f"Uyari: {source} {interval} indirilemedi: {e}")
+
+
+if __name__ == "__main__":
+    sys.exit(main())
