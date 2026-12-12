@@ -8,6 +8,7 @@ Orijinal indikator: (c) Uptrick, CC BY-SA 4.0
 """
 
 import json
+from datetime import datetime, timedelta, timezone
 import os
 import sys
 import time
@@ -26,33 +27,39 @@ import requests
 #   "binance:XXX" = Binance sembolu (kripto, orn. "binance:ETHUSDT")
 #   "gramaltin"   = Ons altin x USD/TRY / 31.1035 (XAUTRYG icin)
 SYMBOLS = {
-    "XAUUSD":  "yahoo:GC=F",       # Altin (COMEX vadeli)
-    "XAGUSD":  "yahoo:SI=F",       # Gumus (COMEX vadeli)
-    "USDX":    "yahoo:DX-Y.NYB",   # Dolar endeksi
-    "USOIL":   "yahoo:CL=F",       # WTI petrol (vadeli)
-    "BTCUSD":  "yahoo:BTC-USD",
-    "EURUSD":  "yahoo:EURUSD=X",
-    "AUDUSD":  "yahoo:AUDUSD=X",
-    "GBPUSD":  "yahoo:GBPUSD=X",
-    "XAUTRYG": "gramaltin",        # Gram altin TL (hesaplanan)
-    "USDCHF":  "yahoo:USDCHF=X",
-    "USDCAD":  "yahoo:USDCAD=X",
-    "SWI20":   "yahoo:^SSMI",      # Isvicre SMI
-    "NAS100":  "yahoo:NQ=F",       # Nasdaq 100 (vadeli)
-    "AUS200":  "yahoo:^AXJO",      # ASX 200
-    "GBPCHF":  "yahoo:GBPCHF=X",
-    "GBPCAD":  "yahoo:GBPCAD=X",
-    "GBPAUD":  "yahoo:GBPAUD=X",
-    "EURNZD":  "yahoo:EURNZD=X",
-    "AUDCHF":  "yahoo:AUDCHF=X",
-    "EURGBP":  "yahoo:EURGBP=X",
-    "JPN225":  "yahoo:^N225",      # Nikkei 225
-    "NZDUSD":  "yahoo:NZDUSD=X",
-    "SP500":   "yahoo:ES=F",       # S&P 500 (vadeli)
-    "GER40":   "yahoo:^GDAXI",     # DAX (DE30 ile ayni endeks)
-    "USDJPY":  "yahoo:USDJPY=X",
-    "FRA40":   "yahoo:^FCHI",      # CAC 40
+    # "duka:X|yahoo:Y" = once Dukascopy, olmazsa Yahoo
+    "XAUUSD":  "duka:XAU/USD|yahoo:GC=F",
+    "XAGUSD":  "duka:XAG/USD|yahoo:SI=F",
+    "USDX":    "duka:DOLLAR.IDX/USD|yahoo:DX-Y.NYB",
+    "USOIL":   "duka:LIGHT.CMD/USD|yahoo:CL=F",
+    "BTCUSD":  "duka:BTC/USD|yahoo:BTC-USD",
+    "EURUSD":  "duka:EUR/USD|yahoo:EURUSD=X",
+    "AUDUSD":  "duka:AUD/USD|yahoo:AUDUSD=X",
+    "GBPUSD":  "duka:GBP/USD|yahoo:GBPUSD=X",
+    "XAUTRYG": "gramduka|gramaltin",          # ons altin x USD/TRY / 31.1035
+    "USDCHF":  "duka:USD/CHF|yahoo:USDCHF=X",
+    "USDCAD":  "duka:USD/CAD|yahoo:USDCAD=X",
+    "SWI20":   "duka:CHE.IDX/CHF|yahoo:^SSMI",
+    "NAS100":  "duka:USATECH.IDX/USD|yahoo:NQ=F",
+    "AUS200":  "duka:AUS.IDX/AUD|yahoo:^AXJO",
+    "GBPCHF":  "duka:GBP/CHF|yahoo:GBPCHF=X",
+    "GBPCAD":  "duka:GBP/CAD|yahoo:GBPCAD=X",
+    "GBPAUD":  "duka:GBP/AUD|yahoo:GBPAUD=X",
+    "EURNZD":  "duka:EUR/NZD|yahoo:EURNZD=X",
+    "AUDCHF":  "duka:AUD/CHF|yahoo:AUDCHF=X",
+    "EURGBP":  "duka:EUR/GBP|yahoo:EURGBP=X",
+    "JPN225":  "duka:JPN.IDX/JPY|yahoo:^N225",
+    "NZDUSD":  "duka:NZD/USD|yahoo:NZDUSD=X",
+    "SP500":   "duka:USA500.IDX/USD|yahoo:ES=F",
+    "GER40":   "duka:DEU.IDX/EUR|yahoo:^GDAXI",  # DE30 ile ayni endeks
+    "USDJPY":  "duka:USD/JPY|yahoo:USDJPY=X",
+    "FRA40":   "duka:FRA.IDX/EUR|yahoo:^FCHI",
 }
+
+# Karsilastirma: her mesajda Yahoo'nun degerlerini de goster
+COMPARE_YAHOO = True
+# Sadece Yahoo'da olusan (Dukascopy'de olmayan) sinyalleri de "Sadece Yahoo" diye gonder
+SEND_YAHOO_ONLY = True
 
 # Zaman dilimleri: "15m", "30m", "1h", "4h", "12h", "1d" (ayrica "2h", "6h", "7h" de olur)
 TIMEFRAMES = ["15m", "30m", "1h", "4h", "12h", "1d"]
@@ -112,6 +119,12 @@ STATE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "state.jso
 # =====================================================================
 
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN", "")
+OANDA_TOKEN = os.environ.get("OANDA_TOKEN", "").strip()
+OANDA_ENV = os.environ.get("OANDA_ENV", "practice").strip().lower()  # practice = demo, live = gercek
+OANDA_HOST = "https://api-fxtrade.oanda.com" if OANDA_ENV == "live" else "https://api-fxpractice.oanda.com"
+OANDA_PRICE = "B"   # B = bid (TradingView OANDA grafikleri gibi), M = orta fiyat
+OANDA_GRAN = {"15m": "M15", "30m": "M30", "1h": "H1", "2h": "H2", "4h": "H4", "6h": "H6",
+              "12h": "H12", "1d": "D"}
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
 
 BINANCE_HOSTS = ["https://data-api.binance.vision", "https://api.binance.com"]
@@ -175,6 +188,98 @@ def _binance_raw(symbol: str, interval: str, pages: int = 1) -> pd.DataFrame:
     return df
 
 
+def _oanda_raw(instrument: str, tf: str) -> pd.DataFrame:
+    if not OANDA_TOKEN:
+        raise RuntimeError("OANDA_TOKEN tanimli degil")
+    r = requests.get(
+        f"{OANDA_HOST}/v3/instruments/{instrument}/candles",
+        headers={"Authorization": f"Bearer {OANDA_TOKEN}"},
+        params={"granularity": OANDA_GRAN[tf], "count": 3000, "price": OANDA_PRICE,
+                "dailyAlignment": 17, "alignmentTimezone": "America/New_York"},
+        timeout=30,
+    )
+    if not r.ok:
+        raise RuntimeError(f"OANDA {instrument} {tf}: HTTP {r.status_code} {r.text[:120]}")
+    key = {"B": "bid", "A": "ask", "M": "mid"}[OANDA_PRICE]
+    rows = [
+        (c["time"], float(c[key]["o"]), float(c[key]["h"]), float(c[key]["l"]),
+         float(c[key]["c"]), float(c.get("volume", 0)))
+        for c in r.json().get("candles", []) if c.get("complete")
+    ]
+    if not rows:
+        raise RuntimeError(f"OANDA {instrument} {tf}: bos veri")
+    df = pd.DataFrame(rows, columns=["time", "open", "high", "low", "close", "volume"])
+    df.index = pd.to_datetime(df.pop("time"), utc=True).dt.tz_convert("America/New_York")
+    df.index.name = None
+    df = df[~df.index.duplicated(keep="last")].sort_index()
+    df = df.copy()
+    # OANDA islem gunu 17:00 New York'ta baslar
+    df["session"] = (df.index + pd.Timedelta(hours=7)).date
+    return df
+
+
+DUKA_LOOKBACK_DAYS = {"15m": 20, "30m": 40, "1h": 420, "1d": 1100}
+DUKA_DELAY_MIN = 2
+
+
+def _duka_frame(rows) -> pd.DataFrame:
+    """Dukascopy kutuphanesinin dondurdugu veriyi standart OHLCV tablosuna cevir."""
+    if isinstance(rows, pd.DataFrame):
+        df = rows.copy()
+    else:
+        rows = list(rows)
+        if not rows:
+            return pd.DataFrame()
+        try:
+            import dukascopy_python as duka
+            df = duka.to_dataframe(rows)
+        except Exception:
+            from dataclasses import asdict, is_dataclass
+            df = pd.DataFrame([asdict(r) if is_dataclass(r) else dict(r) for r in rows])
+    df.columns = [str(c).lower() for c in df.columns]
+    for tcol in ("timestamp", "time", "date", "datetime"):
+        if tcol in df.columns:
+            df.index = pd.to_datetime(df.pop(tcol), utc=True)
+            break
+    if df.index.tz is None:
+        df.index = pd.to_datetime(df.index, utc=True)
+    if "volume" not in df.columns:
+        df["volume"] = 0.0
+    df = df[["open", "high", "low", "close", "volume"]].astype(float)
+    df = df[~df.index.duplicated(keep="last")].sort_index()
+    df.index.name = None
+    return df
+
+
+def _duka_raw(instrument: str, tf: str) -> pd.DataFrame:
+    import dukascopy_python as duka
+    end = datetime.now(timezone.utc)
+    start = end - timedelta(days=DUKA_LOOKBACK_DAYS[tf])
+    n, unit_name = {"15m": (15, "MINUTE"), "30m": (30, "MINUTE"), "1h": (1, "HOUR"), "1d": (1, "DAY")}[tf]
+    errs = []
+    # 1. yol: yeni API (fetch_candles)
+    try:
+        unit = getattr(duka.TimeUnit, unit_name)
+        candles = duka.fetch_candles(instrument=instrument, interval=n, time_unit=unit,
+                                     offer_side=duka.OfferSide.BID, start=start, end=end)
+        df = _duka_frame(candles)
+        if len(df):
+            return df
+        errs.append("fetch_candles bos")
+    except Exception as e:
+        errs.append(f"fetch_candles: {e}")
+    # 2. yol: eski uyumlu API (fetch)
+    try:
+        const = {"15m": "INTERVAL_MIN_15", "30m": "INTERVAL_MIN_30", "1h": "INTERVAL_HOUR_1", "1d": "INTERVAL_DAY_1"}[tf]
+        df = _duka_frame(duka.fetch(instrument, getattr(duka, const), duka.OFFER_SIDE_BID, start, end))
+        if len(df):
+            return df
+        errs.append("fetch bos")
+    except Exception as e:
+        errs.append(f"fetch: {e}")
+    raise RuntimeError(f"Dukascopy {instrument} {tf}: " + " / ".join(e[:120] for e in errs))
+
+
 def _closed(df: pd.DataFrame, minutes: int, delay_min: int) -> pd.DataFrame:
     """Sadece kapanmis (ve veri gecikmesi kadar beklenmis) mumlari birak."""
     end = df.index + pd.Timedelta(minutes=minutes + delay_min)
@@ -192,6 +297,7 @@ class Data:
 
     def __init__(self):
         self.cache = {}
+        self.used = {}
 
     def base(self, source: str, interval: str) -> pd.DataFrame:
         key = (source, interval)
@@ -204,26 +310,42 @@ class Data:
     def _load(self, source: str, interval: str) -> pd.DataFrame:
         m = TF_MIN[interval]
         if source == "gramaltin":
-            gc = self.base("yahoo:GC=F", interval)
-            fx = self.base("yahoo:USDTRY=X", interval)
-            a = gc.drop(columns=["session"]).copy()
-            b = fx["close"].copy()
-            if interval == "1d":
-                # Gunluk mumlarda saat dilimleri farkli: tarihe gore eslestir
-                a.index = pd.DatetimeIndex(a.index.date).tz_localize("Europe/Istanbul")
-                b.index = pd.DatetimeIndex(b.index.date).tz_localize("Europe/Istanbul")
-                b = b[~b.index.duplicated(keep="last")]
-                j = a.join(b.rename("fx"), how="inner")
-            else:
-                a.index = a.index.tz_convert("UTC")
-                b.index = b.index.tz_convert("UTC")
-                j = a.join(b.rename("fx"), how="inner")
-                j.index = j.index.tz_convert("Europe/Istanbul")
+            if OANDA_TOKEN:
+                try:
+                    gc = self.get("oanda:XAU_USD", interval)
+                    fx = self.get("oanda:USD_TRY", interval)
+                    # Ayni kaynak, ayni mum saatleri: dogrudan eslestir
+                    j = gc.drop(columns=["session"]).join(fx["close"].rename("fx"), how="inner")
+                    for c in ["open", "high", "low", "close"]:
+                        j[c] = j[c] * j["fx"] / GRAM_PER_OZ
+                    j = j.drop(columns=["fx"])
+                    j["session"] = gc["session"].reindex(j.index)
+                    self.used[("gramaltin", interval)] = "oanda:gram"
+                    return j
+                except Exception as e:
+                    print(f"Gram altin OANDA'dan alinamadi, Yahoo kullaniliyor: {e}")
+            self.used[("gramaltin", interval)] = "yahoo:gram"
+            if interval not in YAHOO_NATIVE:
+                return resample_session(self.base("gramaltin", "1h"), m)
+            return self._gram_yahoo(interval)
+        if source == "gramduka":
+            gc = self.get("duka:XAU/USD", interval)
+            fx = self.get("duka:USD/TRY", interval)
+            j = gc.drop(columns=["session"]).join(fx["close"].rename("fx"), how="inner")
             for c in ["open", "high", "low", "close"]:
                 j[c] = j[c] * j["fx"] / GRAM_PER_OZ
             j = j.drop(columns=["fx"])
-            return _with_session(j)
+            j["session"] = gc["session"].reindex(j.index)
+            return j
         kind, sym = source.split(":", 1)
+        if kind == "duka":
+            df = _duka_raw(sym, interval)
+            df = _closed(df, m, DUKA_DELAY_MIN)
+            df.index = df.index.tz_convert("America/New_York")
+            df["session"] = (df.index + pd.Timedelta(hours=7)).date  # OANDA/TradingView gibi 17:00 NY
+            return df
+        if kind == "oanda":
+            return _oanda_raw(sym, interval)
         if kind == "yahoo":
             df = _yahoo_raw(sym, interval)
             return _with_session(_closed(df, m, YAHOO_DELAY_MIN))
@@ -232,8 +354,43 @@ class Data:
             return _with_session(_closed(df, m, 0))
         raise ValueError(f"Bilinmeyen kaynak: {source}")
 
+    def _gram_yahoo(self, interval: str) -> pd.DataFrame:
+        gc = self.base("yahoo:GC=F", interval)
+        fx = self.base("yahoo:USDTRY=X", interval)
+        a = gc.drop(columns=["session"]).copy()
+        b = fx["close"].copy()
+        if interval == "1d":
+            a.index = pd.DatetimeIndex(a.index.date).tz_localize("Europe/Istanbul")
+            b.index = pd.DatetimeIndex(b.index.date).tz_localize("Europe/Istanbul")
+            b = b[~b.index.duplicated(keep="last")]
+            j = a.join(b.rename("fx"), how="inner")
+        else:
+            a.index = a.index.tz_convert("UTC")
+            b.index = b.index.tz_convert("UTC")
+            j = a.join(b.rename("fx"), how="inner")
+            j.index = j.index.tz_convert("Europe/Istanbul")
+        for c in ["open", "high", "low", "close"]:
+            j[c] = j[c] * j["fx"] / GRAM_PER_OZ
+        return _with_session(j.drop(columns=["fx"]))
+
     def get(self, source: str, tf: str) -> pd.DataFrame:
+        if "|" in source:
+            errs = []
+            for part in source.split("|"):
+                try:
+                    df = self.get(part, tf)
+                    self.used[(source, tf)] = part
+                    return df
+                except Exception as e:
+                    errs.append(str(e)[:100])
+            raise RuntimeError(" / ".join(errs))
         kind = source.split(":", 1)[0]
+        if kind in ("oanda", "gramaltin", "gramduka"):
+            return self.base(source, tf)
+        if kind == "duka":
+            if tf in DUKA_LOOKBACK_DAYS:
+                return self.base(source, tf)
+            return resample_session(self.base(source, "1h"), TF_MIN[tf])
         if kind == "binance" and tf in BINANCE_NATIVE:
             return self.base(source, tf)
         if kind in ("yahoo", "gramaltin") and tf in YAHOO_NATIVE:
@@ -476,15 +633,55 @@ def save_state(state: dict) -> None:
 # ---------------------------------------------------------------------
 # Ana akis
 # ---------------------------------------------------------------------
+def _events(v: pd.DataFrame) -> pd.DataFrame:
+    return v[v["buy"] | v["sell"] | v["os"] | v["ob"]]
+
+
+def _side(row) -> str:
+    return "🟢 BUY" if (row["buy"] or row["os"]) else "🔴 SELL"
+
+
+def _near_event(ev: pd.DataFrame, t, is_buy: bool, tf: str) -> bool:
+    """Diger kaynakta ayni yonde, yakin zamanda sinyal var mi?"""
+    win = pd.Timedelta(minutes=TF_MIN[tf] * (CONFIRM_BARS + 1))
+    near = ev[(ev.index >= t - win) & (ev.index <= t + win)]
+    return any(bool(r["buy"] or r["os"]) == is_buy for _, r in near.iterrows())
+
+
+def _compare_source(source: str, data: Data, tf: str):
+    """Karsilastirma icin Yahoo kaynagi (birincil zaten Yahoo ise None)."""
+    if not COMPARE_YAHOO or "|" not in source:
+        return None
+    used = data.used.get((source, tf), "")
+    ysrc = source.split("|")[-1]
+    if used == ysrc:
+        return None
+    try:
+        ydf = data.get(ysrc, tf)
+        return signals(compute_zavg(ydf), wavetrend(ydf)).dropna(subset=["z"])
+    except Exception as e:
+        print(f"Yahoo karsilastirma alinamadi ({source} {tf}): {e}")
+        return None
+
+
+def _asof(v: pd.DataFrame, t):
+    if v is None or not len(v):
+        return None
+    sub = v[v.index <= t]
+    return sub.iloc[-1] if len(sub) else None
+
+
 def check(name: str, source: str, tf: str, data: Data, state: dict, test_mode: bool):
     df = data.get(source, tf)
     sig = signals(compute_zavg(df), wavetrend(df))
     valid = sig.dropna(subset=["z"])
+    yv = _compare_source(source, data, tf)
     if len(valid) < 2:
         return f"{name} {tf}: yeterli veri yok ({len(df)} mum)", []
 
     last_t, last_z = valid.index[-1], valid["z"].iloc[-1]
-    summary = f"{name} {tf}: Z {last_z:+.2f} | WT {valid['wt'].iloc[-1]:+.0f}"
+    src_used = data.used.get((source, tf), source).split(":")[0].upper()
+    summary = f"{name} {tf}: Z {last_z:+.2f} | WT {valid['wt'].iloc[-1]:+.0f} [{src_used}]"
     if test_mode:
         ev = valid[valid["buy"] | valid["sell"] | valid["os"] | valid["ob"]]
         if len(ev):
@@ -493,6 +690,9 @@ def check(name: str, source: str, tf: str, data: Data, state: dict, test_mode: b
             summary += f" | son: {side} {t0.tz_convert('Europe/Istanbul'):%d.%m %H:%M}"
         else:
             summary += " | son: sinyal yok"
+        if yv is not None and len(yv):
+            yz, yw = yv["z"].iloc[-1], yv["wt"].iloc[-1]
+            summary += f"\n   Yahoo: Z {yz:+.2f} | WT {yw:+.0f} (fark Z {last_z - yz:+.2f})"
         return summary, []
 
     key = f"{name}_{tf}"
@@ -537,6 +737,12 @@ def check(name: str, source: str, tf: str, data: Data, state: dict, test_mode: b
         else:
             kind = "🟣 SELL\nAsiri alim (Z > +2) + WaveTrend donusu"
         htf_txt = f"{HIGHER_TF[tf]} Z: {htf_z:+.2f}" if htf_z is not None else "ust TF yok"
+        ytxt = ""
+        if yv is not None:
+            yr = _asof(yv, t)
+            if yr is not None:
+                ysig = "VAR ✅" if _near_event(_events(yv), t, is_buy, tf) else "YOK ❌"
+                ytxt = f"\nYahoo: Z {yr['z']:+.2f} | WT {yr['wt']:+.1f} | sinyal {ysig}"
         msgs.append(
             f"{kind}\n{name} - {tf}\n"
             f"Guc: {power}\n"
@@ -545,10 +751,37 @@ def check(name: str, source: str, tf: str, data: Data, state: dict, test_mode: b
             f"Stop:  {fmt(stop)}  (risk %{pct:.2f})\n"
             f"Hedef 1: {fmt(tp1)}  ({TP1_R:g}R)\n"
             f"Hedef 2: {fmt(tp2)}  ({TP2_R:g}R)\n"
-            f"\nZ-Skor: {row['z']:+.2f} | WT: {row['wt']:+.1f} | {htf_txt}\n"
+            f"\n[{src_used}] Z-Skor: {row['z']:+.2f} | WT: {row['wt']:+.1f} | {htf_txt}"
+            f"{ytxt}\n"
             f"Mum: {t.tz_convert('Europe/Istanbul'):%d.%m %H:%M} (TR)"
         )
     state[key] = last_t.isoformat()
+
+    # Sadece Yahoo'da olan sinyaller (karsilastirma icin)
+    if SEND_YAHOO_ONLY and yv is not None and len(yv):
+        ykey = f"{name}_{tf}_Y"
+        if ykey not in state:
+            state[ykey] = yv.index[-2].isoformat()
+        yrecent = _events(yv)
+        yrecent = yrecent[yrecent.index > pd.Timestamp(state[ykey])]
+        if MAX_SIGNAL_AGE_MIN and len(yrecent):
+            yend = yrecent.index + pd.Timedelta(minutes=TF_MIN[tf])
+            yrecent = yrecent[(now_utc() - yend) <= pd.Timedelta(minutes=MAX_SIGNAL_AGE_MIN + YAHOO_DELAY_MIN)]
+        pev = _events(valid)
+        for t, r in yrecent.tail(1).iterrows():
+            yb = bool(r["buy"] or r["os"])
+            if _near_event(pev, t, yb, tf):
+                continue
+            pr = _asof(valid, t)
+            ptxt = f"Z {pr['z']:+.2f} | WT {pr['wt']:+.1f}" if pr is not None else "veri yok"
+            msgs.append(
+                f"⚪ SADECE YAHOO sinyali\n{_side(r)}\n{name} - {tf}\n"
+                f"Yahoo: Z {r['z']:+.2f} | WT {r['wt']:+.1f}\n"
+                f"[{src_used}]: {ptxt} | sinyal YOK ❌\n"
+                f"Mum: {t.tz_convert('Europe/Istanbul'):%d.%m %H:%M} (TR)\n"
+                f"(Sadece karsilastirma icin, islem sinyali degil)"
+            )
+        state[ykey] = yv.index[-1].isoformat()
     return summary, msgs
 
 
@@ -558,17 +791,17 @@ def main() -> int:
     data = Data()
 
     # Verileri paralel indir (hizlandirmak icin)
-    sources = set(SYMBOLS.values())
-    if "gramaltin" in sources:
-        sources.discard("gramaltin")
-        sources |= {"yahoo:GC=F", "yahoo:USDTRY=X"}
-    bases = set()
-    for s in sources:
-        for tf in TIMEFRAMES:
-            native = BINANCE_NATIVE if s.startswith("binance") else YAHOO_NATIVE
-            bases.add((s, tf if tf in native else "1h"))
-    with ThreadPoolExecutor(max_workers=4) as ex:
-        list(ex.map(lambda k: _safe_prefetch(data, *k), sorted(bases)))
+    srcs = set(SYMBOLS.values())
+    if COMPARE_YAHOO:
+        srcs |= {v.split("|")[-1] for v in SYMBOLS.values() if "|" in v}
+    jobs = [(src, tf) for src in srcs if src != "gramaltin" for tf in TIMEFRAMES]
+    def _pre(k):
+        try:
+            data.get(*k)
+        except Exception as e:
+            print(f"Uyari: {k[0]} {k[1]} indirilemedi: {e}")
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        list(ex.map(_pre, jobs))
 
     lines, all_msgs, errors = [], [], 0
     for name, source in SYMBOLS.items():
