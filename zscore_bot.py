@@ -251,33 +251,38 @@ def _duka_frame(rows) -> pd.DataFrame:
     return df
 
 
+def _duka_instrument(name: str):
+    """'XAU/USD' gibi ismi kutuphanenin kendi sabitine cevir (I_XAU_USD)."""
+    import re as _re
+    from dukascopy_python import instruments as I
+    const = "I_" + _re.sub(r"[^A-Za-z0-9]+", "_", name).strip("_").upper()
+    if hasattr(I, const):
+        return getattr(I, const)
+    # Bulunamazsa: benzer isimleri teshis icin listele
+    key = _re.split(r"[^A-Za-z0-9]+", name)[0].upper()
+    similar = [n for n in dir(I) if n.startswith("I_") and key in n][:8]
+    raise RuntimeError(f"isim bulunamadi ({const}); benzerleri: {similar}")
+
+
 def _duka_raw(instrument: str, tf: str) -> pd.DataFrame:
     import dukascopy_python as duka
     end = datetime.now(timezone.utc)
     start = end - timedelta(days=DUKA_LOOKBACK_DAYS[tf])
     n, unit_name = {"15m": (15, "MINUTE"), "30m": (30, "MINUTE"), "1h": (1, "HOUR"), "1d": (1, "DAY")}[tf]
+    unit = getattr(duka.TimeUnit, unit_name)
+    inst = _duka_instrument(instrument)
     errs = []
-    # 1. yol: yeni API (fetch_candles)
-    try:
-        unit = getattr(duka.TimeUnit, unit_name)
-        candles = duka.fetch_candles(instrument=instrument, interval=n, time_unit=unit,
-                                     offer_side=duka.OfferSide.BID, start=start, end=end)
-        df = _duka_frame(candles)
-        if len(df):
-            return df
-        errs.append("fetch_candles bos")
-    except Exception as e:
-        errs.append(f"fetch_candles: {e}")
-    # 2. yol: eski uyumlu API (fetch)
-    try:
-        const = {"15m": "INTERVAL_MIN_15", "30m": "INTERVAL_MIN_30", "1h": "INTERVAL_HOUR_1", "1d": "INTERVAL_DAY_1"}[tf]
-        df = _duka_frame(duka.fetch(instrument, getattr(duka, const), duka.OFFER_SIDE_BID, start, end))
-        if len(df):
-            return df
-        errs.append("fetch bos")
-    except Exception as e:
-        errs.append(f"fetch: {e}")
-    raise RuntimeError(f"Dukascopy {instrument} {tf}: " + " / ".join(e[:120] for e in errs))
+    for version in (2, None):
+        try:
+            kw = {"version": version} if version else {}
+            candles = duka.fetch_candles(inst, n, unit, duka.OfferSide.BID, start, end, **kw)
+            df = _duka_frame(candles)
+            if len(df):
+                return df
+            errs.append(f"v{version}: bos veri")
+        except Exception as e:
+            errs.append(f"v{version}: {e}")
+    raise RuntimeError(f"Dukascopy {instrument} {tf}: " + " / ".join(e[:200] for e in errs))
 
 
 def _closed(df: pd.DataFrame, minutes: int, delay_min: int) -> pd.DataFrame:
@@ -398,7 +403,8 @@ class Data:
                     errs.append(str(e)[:300])
                     msg = f"{part} {tf}: {str(e)[:300]}"
                     print(f"Kaynak hatasi -> {msg}")
-                    if part.startswith(("duka", "gramduka")) and len(DIAG) < 3:
+                    if part.startswith(("duka", "gramduka")) and len(DIAG) < 15 \
+                            and not any(d.startswith(part + " ") for d in DIAG):
                         DIAG.append(msg)
             raise RuntimeError(" / ".join(errs))
         kind = source.split(":", 1)[0]
