@@ -1,13 +1,15 @@
 name: Z-Skor Alarm
 
 on:
-  schedule:
-    - cron: "2,17,32,47 * * * *"
   workflow_dispatch:
     inputs:
       test:
         description: "Test mesaji gonder (true/false)"
         default: "false"
+
+concurrency:
+  group: zscore
+  cancel-in-progress: false
 
 permissions:
   contents: write
