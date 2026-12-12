@@ -292,6 +292,19 @@ def _with_session(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+DIAG = []  # test mesajinda gosterilecek ilk Dukascopy hatalari
+
+
+def _duka_info() -> str:
+    try:
+        import importlib.metadata as md
+        import dukascopy_python as duka
+        names = [n for n in dir(duka) if not n.startswith("_")]
+        return f"dukascopy-python {md.version('dukascopy-python')} | {', '.join(names)[:600]}"
+    except Exception as e:
+        return f"dukascopy-python yuklenemedi: {e}"
+
+
 class Data:
     """Bir calismada her veriyi bir kez indirir."""
 
@@ -382,7 +395,11 @@ class Data:
                     self.used[(source, tf)] = part
                     return df
                 except Exception as e:
-                    errs.append(str(e)[:100])
+                    errs.append(str(e)[:300])
+                    msg = f"{part} {tf}: {str(e)[:300]}"
+                    print(f"Kaynak hatasi -> {msg}")
+                    if part.startswith(("duka", "gramduka")) and len(DIAG) < 3:
+                        DIAG.append(msg)
             raise RuntimeError(" / ".join(errs))
         kind = source.split(":", 1)[0]
         if kind in ("oanda", "gramaltin", "gramduka"):
@@ -820,7 +837,10 @@ def main() -> int:
         print("Gonderildi:", m.replace("\n", " | "))
 
     if test_mode:
-        send_telegram("✅ Z-Skor botu calisiyor. Guncel Z-Skorlar:\n\n" + "\n".join(lines))
+        diag = ""
+        if DIAG:
+            diag = "\n\n⚠️ DUKASCOPY HATASI:\n" + "\n".join(DIAG) + "\n\n" + _duka_info()
+        send_telegram("✅ Z-Skor botu calisiyor." + diag + "\n\nGuncel Z-Skorlar:\n\n" + "\n".join(lines))
     else:
         save_state(state)
     return 1 if errors == len(SYMBOLS) * len(TIMEFRAMES) else 0
