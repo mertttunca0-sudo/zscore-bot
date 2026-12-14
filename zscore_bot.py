@@ -10,9 +10,54 @@ Orijinal indikator: (c) Uptrick, CC BY-SA 4.0
 import json
 from datetime import datetime, timedelta, timezone
 import os
+import socket
 import sys
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
+
+# --- Takilma korumasi -------------------------------------------------
+# Cevap vermeyen bir veri kaynagi botu saatlerce kilitlemesin diye:
+RUN_LIMIT_S = 11 * 60        # bot ne olursa olsun bu surede kendini kapatir
+PREFETCH_LIMIT_S = 7 * 60    # veri indirme icin toplam sure
+DOWNLOAD_LIMIT_S = 9 * 60    # bu sureden sonra yeni indirme baslatilmaz
+SOURCE_TIMEOUT_S = 60        # tek bir indirme (Dukascopy / Yahoo) en fazla bu kadar bekler
+socket.setdefaulttimeout(30) # zaman asimi verilmemis tum baglantilar icin
+_T0 = time.time()
+
+
+def _watchdog() -> None:
+    print(f"!!! Bot {RUN_LIMIT_S // 60} dakikada bitmedi, zorla kapatiliyor (takilma korumasi)", flush=True)
+    os._exit(1)
+
+
+def _with_deadline(fn, seconds: float, what: str):
+    """fn()'i ayri bir is parcaciginda calistirir; suresinde bitmezse TimeoutError."""
+    box = {}
+
+    def run():
+        try:
+            box["v"] = fn()
+        except BaseException as e:  # noqa: BLE001
+            box["e"] = e
+
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    t.join(seconds)
+    if t.is_alive():
+        raise TimeoutError(f"{what}: {int(seconds)} sn icinde cevap gelmedi")
+    if "e" in box:
+        raise box["e"]
+    return box["v"]
+
+
+_DUKA_TIMEOUTS = []           # bu calismada cevap vermeyen Dukascopy istekleri
+DUKA_MAX_TIMEOUTS = 2         # bu kadar zaman asimindan sonra Dukascopy atlanir, Yahoo kullanilir
+
+
+def _check_download_time(what: str) -> None:
+    if time.time() - _T0 > DOWNLOAD_LIMIT_S:
+        raise RuntimeError(f"{what}: sure doldu, indirme atlandi")
 
 import numpy as np
 import pandas as pd
@@ -147,8 +192,11 @@ def _yahoo_raw(ticker: str, interval: str) -> pd.DataFrame:
     last = None
     for attempt in range(3):
         try:
-            df = yf.Ticker(ticker).history(
-                period=YAHOO_NATIVE[interval], interval=interval, auto_adjust=False
+            df = _with_deadline(
+                lambda: yf.Ticker(ticker).history(
+                    period=YAHOO_NATIVE[interval], interval=interval, auto_adjust=False
+                ),
+                SOURCE_TIMEOUT_S, f"Yahoo {ticker} {interval}",
             )
             if not df.empty:
                 df = df.rename(columns=str.lower)[["open", "high", "low", "close", "volume"]]
@@ -265,6 +313,8 @@ def _duka_instrument(name: str):
 
 
 def _duka_raw(instrument: str, tf: str) -> pd.DataFrame:
+    if len(_DUKA_TIMEOUTS) >= DUKA_MAX_TIMEOUTS:
+        raise RuntimeError("Dukascopy bu calismada cevap vermiyor, atlandi")
     import dukascopy_python as duka
     end = datetime.now(timezone.utc)
     start = end - timedelta(days=DUKA_LOOKBACK_DAYS[tf])
@@ -275,11 +325,17 @@ def _duka_raw(instrument: str, tf: str) -> pd.DataFrame:
     for version in (2, None):
         try:
             kw = {"version": version} if version else {}
-            candles = duka.fetch_candles(inst, n, unit, duka.OfferSide.BID, start, end, **kw)
-            df = _duka_frame(candles)
+            df = _with_deadline(
+                lambda: _duka_frame(duka.fetch_candles(inst, n, unit, duka.OfferSide.BID, start, end, **kw)),
+                SOURCE_TIMEOUT_S, f"Dukascopy {instrument} {tf}",
+            )
             if len(df):
                 return df
             errs.append(f"v{version}: bos veri")
+        except TimeoutError as e:
+            errs.append(f"v{version}: {e}")
+            _DUKA_TIMEOUTS.append(instrument)
+            break
         except Exception as e:
             errs.append(f"v{version}: {e}")
     raise RuntimeError(f"Dukascopy {instrument} {tf}: " + " / ".join(e[:200] for e in errs))
@@ -320,7 +376,13 @@ class Data:
     def base(self, source: str, interval: str) -> pd.DataFrame:
         key = (source, interval)
         if key not in self.cache:
-            self.cache[key] = self._load(source, interval)
+            try:
+                self.cache[key] = self._load(source, interval)
+            except Exception as e:
+                self.cache[key] = e   # ayni basarisiz indirmeyi tekrar deneme
+                raise
+        if isinstance(self.cache[key], Exception):
+            raise self.cache[key]
         if self.cache[key] is None:
             raise RuntimeError(f"veri indirilemedi ({source} {interval})")
         return self.cache[key]
@@ -356,6 +418,7 @@ class Data:
             j["session"] = gc["session"].reindex(j.index)
             return j
         kind, sym = source.split(":", 1)
+        _check_download_time(source)
         if kind == "duka":
             df = _duka_raw(sym, interval)
             df = _closed(df, m, DUKA_DELAY_MIN)
@@ -823,8 +886,12 @@ def main() -> int:
             data.get(*k)
         except Exception as e:
             print(f"Uyari: {k[0]} {k[1]} indirilemedi: {e}")
-    with ThreadPoolExecutor(max_workers=6) as ex:
-        list(ex.map(_pre, jobs))
+    ex = ThreadPoolExecutor(max_workers=6)
+    futs = [ex.submit(_pre, k) for k in jobs]
+    _, late = wait(futs, timeout=PREFETCH_LIMIT_S)
+    if late:
+        print(f"Uyari: {len(late)} veri indirmesi {PREFETCH_LIMIT_S // 60} dk icinde bitmedi, atlaniyor")
+    ex.shutdown(wait=False, cancel_futures=True)
 
     lines, all_msgs, errors = [], [], 0
     for name, source in SYMBOLS.items():
@@ -861,4 +928,16 @@ def _safe_prefetch(data: Data, source: str, interval: str) -> None:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    _wd = threading.Timer(RUN_LIMIT_S, _watchdog)
+    _wd.daemon = True
+    _wd.start()
+    try:
+        code = main()
+    except Exception as e:  # noqa: BLE001
+        import traceback
+        traceback.print_exc()
+        code = 1
+    sys.stdout.flush()
+    sys.stderr.flush()
+    # Arka planda takili kalmis indirme varsa beklemeden cik
+    os._exit(code)
