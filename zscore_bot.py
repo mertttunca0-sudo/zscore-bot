@@ -99,6 +99,79 @@ SYMBOLS = {
     "GER40":   "duka:DEU.IDX/EUR|yahoo:^GDAXI",  # DE30 ile ayni endeks
     "USDJPY":  "duka:USD/JPY|yahoo:USDJPY=X",
     "FRA40":   "duka:FRA.IDX/EUR|yahoo:^FCHI",
+    # --- MT5 listesinden eklenenler (14.12.2026) ---
+    # Forex
+    "AUDCAD":  "duka:AUD/CAD|yahoo:AUDCAD=X",
+    "AUDJPY":  "duka:AUD/JPY|yahoo:AUDJPY=X",
+    "AUDNZD":  "duka:AUD/NZD|yahoo:AUDNZD=X",
+    "CADCHF":  "duka:CAD/CHF|yahoo:CADCHF=X",
+    "CADJPY":  "duka:CAD/JPY|yahoo:CADJPY=X",
+    "CHFJPY":  "duka:CHF/JPY|yahoo:CHFJPY=X",
+    "CHFSGD":  "duka:CHF/SGD|yahoo:CHFSGD=X",
+    "EURAUD":  "duka:EUR/AUD|yahoo:EURAUD=X",
+    "EURCAD":  "duka:EUR/CAD|yahoo:EURCAD=X",
+    "EURCHF":  "duka:EUR/CHF|yahoo:EURCHF=X",
+    "EURDKK":  "duka:EUR/DKK|yahoo:EURDKK=X",
+    "EURHKD":  "duka:EUR/HKD|yahoo:EURHKD=X",
+    "EURHUF":  "duka:EUR/HUF|yahoo:EURHUF=X",
+    "EURJPY":  "duka:EUR/JPY|yahoo:EURJPY=X",
+    "EURNOK":  "duka:EUR/NOK|yahoo:EURNOK=X",
+    "EURPLN":  "duka:EUR/PLN|yahoo:EURPLN=X",
+    "EURSEK":  "duka:EUR/SEK|yahoo:EURSEK=X",
+    "EURSGD":  "duka:EUR/SGD|yahoo:EURSGD=X",
+    "EURTRY":  "duka:EUR/TRY|yahoo:EURTRY=X",
+    "EURZAR":  "duka:EUR/ZAR|yahoo:EURZAR=X",
+    "GBPDKK":  "duka:GBP/DKK|yahoo:GBPDKK=X",
+    "GBPJPY":  "duka:GBP/JPY|yahoo:GBPJPY=X",
+    "GBPNOK":  "duka:GBP/NOK|yahoo:GBPNOK=X",
+    "GBPNZD":  "duka:GBP/NZD|yahoo:GBPNZD=X",
+    "GBPSEK":  "duka:GBP/SEK|yahoo:GBPSEK=X",
+    "GBPSGD":  "duka:GBP/SGD|yahoo:GBPSGD=X",
+    "NZDCAD":  "duka:NZD/CAD|yahoo:NZDCAD=X",
+    "NZDCHF":  "duka:NZD/CHF|yahoo:NZDCHF=X",
+    "NZDJPY":  "duka:NZD/JPY|yahoo:NZDJPY=X",
+    "NZDSGD":  "duka:NZD/SGD|yahoo:NZDSGD=X",
+    "SGDJPY":  "duka:SGD/JPY|yahoo:SGDJPY=X",
+    "USDCNH":  "duka:USD/CNH|yahoo:USDCNH=X",
+    "USDDKK":  "duka:USD/DKK|yahoo:USDDKK=X",
+    "USDHKD":  "duka:USD/HKD|yahoo:USDHKD=X",
+    "USDHUF":  "duka:USD/HUF|yahoo:USDHUF=X",
+    "USDMXN":  "duka:USD/MXN|yahoo:USDMXN=X",
+    "USDNOK":  "duka:USD/NOK|yahoo:USDNOK=X",
+    "USDPLN":  "duka:USD/PLN|yahoo:USDPLN=X",
+    "USDSEK":  "duka:USD/SEK|yahoo:USDSEK=X",
+    "USDSGD":  "duka:USD/SGD|yahoo:USDSGD=X",
+    "USDTHB":  "duka:USD/THB|yahoo:USDTHB=X",
+    "USDTRY":  "duka:USD/TRY|yahoo:USDTRY=X",
+    "USDZAR":  "duka:USD/ZAR|yahoo:USDZAR=X",
+    "USDAED":  "yahoo:USDAED=X",
+    "USDBRL":  "yahoo:USDBRL=X",
+    "USDKRW":  "yahoo:USDKRW=X",
+    # Emtia / kripto
+    "XAUEUR":   "duka:XAU/EUR",
+    "BRENT":    "duka:BRENT.CMD/USD|yahoo:BZ=F",
+    "NGAS":     "duka:GAS.CMD/USD|yahoo:NG=F",
+    "ETHUSD":   "duka:ETH/USD|yahoo:ETH-USD",
+    # Endeksler
+    "US30":     "duka:USA30.IDX/USD|yahoo:^DJI",
+    "US2000":   "duka:USSC2000.IDX/USD|yahoo:^RUT",
+    "US400":    "yahoo:^MID",
+    "USFANG":   "yahoo:^NYFANG",
+    "VIX":      "duka:VOL.IDX/USD|yahoo:^VIX",
+    "UK100":    "duka:GBR.IDX/GBP|yahoo:^FTSE",
+    "EU50":     "duka:EUS.IDX/EUR|yahoo:^STOXX50E",
+    "IT40":     "duka:ITA.IDX/EUR|yahoo:FTSEMIB.MI",
+    "NETH25":   "duka:NLD.IDX/EUR|yahoo:^AEX",
+    "SPAIN35":  "duka:ESP.IDX/EUR|yahoo:^IBEX",
+    "GERMID50": "yahoo:^MDAXI",
+    "GERTECH30": "yahoo:^TECDAX",
+    "HK50":     "duka:HKG.IDX/HKD|yahoo:^HSI",
+    "CHINAH":   "yahoo:^HSCE",
+    "CHN50":    "duka:CHI.IDX/USD",
+    "TAIWAN":   "yahoo:^TWII",
+    "SING30":   "duka:SGD.IDX/SGD|yahoo:^STI",
+    "SA40":     "duka:SOA.IDX/ZAR",
+    "CA60":     "yahoo:^GSPTSE",
 }
 
 # Karsilastirma: her mesajda Yahoo'nun degerlerini de goster
@@ -107,7 +180,7 @@ COMPARE_YAHOO = True
 SEND_YAHOO_ONLY = True
 
 # Zaman dilimleri: "15m", "30m", "1h", "4h", "12h", "1d" (ayrica "2h", "6h", "7h" de olur)
-TIMEFRAMES = ["15m", "30m", "1h", "4h", "12h", "1d"]
+TIMEFRAMES = ["30m", "1h", "4h", "12h", "1d"]   # 15m kaldirildi
 
 # Indikator ayarlari (TradingView'daki varsayilanlar)
 LENGTH = 100          # Z-Score Lookback
@@ -158,6 +231,11 @@ ALERT_ZONES = True       # Asiri alim (+2 ustu) / asiri satim (-2 alti) bolgesin
 # Yahoo'da vadeliler ~10 dk gecikmeli; mum kapandiktan bu kadar dakika sonra
 # "kapandi" sayilir (yoksa eksik mumla yanlis sinyal cikabilir)
 YAHOO_DELAY_MIN = 15
+YAHOO_FAST_DELAY_MIN = 1   # Yahoo forex (=X) ve kripto (-USD) anlik geliyor, 15 dk beklemeye gerek yok
+
+
+def _yahoo_delay(ticker: str) -> int:
+    return YAHOO_FAST_DELAY_MIN if ticker.endswith(("=X", "-USD")) else YAHOO_DELAY_MIN
 
 STATE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "state.json")
 
@@ -267,7 +345,7 @@ def _oanda_raw(instrument: str, tf: str) -> pd.DataFrame:
 
 
 DUKA_LOOKBACK_DAYS = {"15m": 20, "30m": 40, "1h": 420, "1d": 1100}
-DUKA_DELAY_MIN = 2
+DUKA_DELAY_MIN = 0   # Dukascopy mumu kapanir kapanmaz kullanilir (eskiden 2 dk bekliyordu)
 
 
 def _duka_frame(rows) -> pd.DataFrame:
@@ -429,7 +507,7 @@ class Data:
             return _oanda_raw(sym, interval)
         if kind == "yahoo":
             df = _yahoo_raw(sym, interval)
-            return _with_session(_closed(df, m, YAHOO_DELAY_MIN))
+            return _with_session(_closed(df, m, _yahoo_delay(sym)))
         if kind == "binance":
             df = _binance_raw(sym, interval)
             return _with_session(_closed(df, m, 0))
@@ -886,7 +964,7 @@ def main() -> int:
             data.get(*k)
         except Exception as e:
             print(f"Uyari: {k[0]} {k[1]} indirilemedi: {e}")
-    ex = ThreadPoolExecutor(max_workers=6)
+    ex = ThreadPoolExecutor(max_workers=10)
     futs = [ex.submit(_pre, k) for k in jobs]
     _, late = wait(futs, timeout=PREFETCH_LIMIT_S)
     if late:
