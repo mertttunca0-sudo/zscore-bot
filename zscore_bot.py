@@ -177,7 +177,14 @@ SYMBOLS = {
 # Karsilastirma: her mesajda Yahoo'nun degerlerini de goster
 COMPARE_YAHOO = True
 # Sadece Yahoo'da olusan (Dukascopy'de olmayan) sinyalleri de "Sadece Yahoo" diye gonder
-SEND_YAHOO_ONLY = True
+SEND_YAHOO_ONLY = False   # puansiz karsilastirma mesajlari kapali
+MIN_STRENGTH = 4          # sadece 4/5 ve 5/5 guclu sinyaller gonderilir
+# Strateji filtresi: sadece endeks AL sinyalleri, 4 saat ve ustu. SAT mesaji = acik AL'i kapat (puan sarti yok).
+STRATEGY_FILTER = True
+FILTER_TFS = {"4h", "12h", "1d"}
+INDEXES = {"SWI20", "NAS100", "AUS200", "JPN225", "SP500", "GER40", "FRA40", "US30", "US2000", "US400",
+           "USFANG", "UK100", "EU50", "IT40", "NETH25", "SPAIN35", "GERMID50", "GERTECH30", "HK50",
+           "CHINAH", "CHN50", "TAIWAN", "SING30", "SA40", "CA60"}
 
 # Zaman dilimleri: "15m", "30m", "1h", "4h", "12h", "1d" (ayrica "2h", "6h", "7h" de olur)
 TIMEFRAMES = ["30m", "1h", "4h", "12h", "1d"]   # 15m kaldirildi
@@ -882,6 +889,14 @@ def check(name: str, source: str, tf: str, data: Data, state: dict, test_mode: b
         recent = recent[~too_old]
     for t, row in recent.tail(1).iterrows():
         is_buy = bool(row["buy"] or row["os"])
+        if STRATEGY_FILTER:
+            if name not in INDEXES or tf not in FILTER_TFS:
+                continue
+            if not is_buy:
+                msgs.append(f"🔴 CIKIS\n{name} - {tf}\nSAT sinyali geldi: bu endekste acik AL pozisyonun varsa kapat.\n"
+                            f"(Aciga satis yapma.)\nFiyat: {fmt(float(df['close'].loc[t]))}\n"
+                            f"Mum: {t.tz_convert('Europe/Istanbul'):%d.%m %H:%M} (TR)")
+                continue
         # Z derinligi: son 10 mumdaki en uc deger
         zwin = valid["z"].loc[:t].tail(10)
         z_depth = zwin.min() if is_buy else zwin.max()
@@ -891,6 +906,10 @@ def check(name: str, source: str, tf: str, data: Data, state: dict, test_mode: b
             h = h[h.index <= t]
             htf_z = h.iloc[-1] if len(h) else None
         power, notes = strength(is_buy, z_depth, row["wt"], htf_z)
+        pts = int(power.rsplit("(", 1)[1].split("/")[0])
+        if pts < MIN_STRENGTH:
+            print(f"Zayif sinyal gonderilmedi ({pts}/5): {name} {tf} {t}")
+            continue
         entry, stop, tp1, tp2, pct = levels(df, t, is_buy)
         if row["buy"]:
             kind = "🟢 BUY\nZ-Skor Up + WaveTrend donusu"
